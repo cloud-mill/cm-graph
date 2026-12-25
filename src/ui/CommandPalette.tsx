@@ -5,7 +5,7 @@ import { ModelIcon } from '../canvas/models'
 import { CATALOG_LIST, PROVIDERS, defOf, nodeName } from '../core/catalog'
 import { ISO } from '../core/iso'
 import { goHome, useBackLayer } from '../core/nav'
-import { setPref } from '../core/storage'
+import { setPref, setTraffic } from '../core/storage'
 import { useStore } from '../core/store'
 import { keys } from './atoms'
 import { isPhone } from './device'
@@ -56,7 +56,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { id: 'share', group: 'Actions', label: 'Share link…', run: () => st.set({ modal: 'share' }) },
       { id: 'version', group: 'Actions', label: 'Save a version', kbd: '⌘S', run: () => saveVersion() },
       { id: 'history', group: 'Actions', label: 'Version history…', run: () => st.set({ modal: 'history' }) },
-      { id: 'flow', group: 'Actions', label: st.flow ? 'Stop traffic animation' : 'Animate traffic flow', run: () => st.set({ flow: !st.flow }) },
+      { id: 'flow', group: 'Actions', label: st.flow ? 'Stop traffic animation' : 'Animate traffic flow', run: () => { setTraffic(st.doc.id, !st.flow); st.set({ flow: !st.flow }) } },
       { id: 'grid', group: 'Actions', label: st.showGrid ? 'Hide grid' : 'Show grid', kbd: 'G', run: () => st.set({ showGrid: !st.showGrid }) },
       { id: 'snap', group: 'Actions', label: st.snap ? 'Turn snapping off' : 'Turn snapping on', kbd: 'S', run: () => { setPref('snap', !st.snap); st.set({ snap: !st.snap }) } },
       { id: 'labels', group: 'Actions', label: st.showLabels ? 'Hide component names' : 'Show component names', kbd: 'L', run: () => st.set({ showLabels: !st.showLabels }) },

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { defineConfig, devices } from '@playwright/test'
 
 // End-to-end tests drive the real app in Google Chrome. They start their own
@@ -12,6 +13,16 @@ import { defineConfig, devices } from '@playwright/test'
 // own is what makes the tests a separate one.
 const PROD = !!process.env.E2E_PROD
 const PORT = PROD ? 5198 : 5199
+
+// Live collaboration needs the sync server (`server/`, built with `cargo build` there). Where it has been built it is
+// started for the run, on a port of its own and keeping nothing, and the app is built to use it. Where it has not, the
+// app is built without one, as it is for anybody who does not set `VITE_SYNC_URL`, and the collaboration specs skip
+// themselves. The address is by number: the server listens on IPv4, and `localhost` may be tried as IPv6 first.
+const SYNC_BINARY = 'server/target/debug/cloudmill-sync'
+const SYNC_PORT = PROD ? 5196 : 5197
+const SYNC = existsSync(SYNC_BINARY) ? `http://127.0.0.1:${SYNC_PORT}` : ''
+// for the specs: this file is read again by every worker
+process.env.E2E_SYNC_URL = SYNC
 
 export default defineConfig({
   testDir: 'e2e',
@@ -52,12 +63,30 @@ export default defineConfig({
     // the frame does, so a pan that runs at 60 frames a second is timed at 30 with it on
     { name: 'performance', fullyParallel: false, use: { ...devices['Desktop Chrome'], channel: 'chrome', viewport: { width: 1440, height: 900 }, trace: 'off' }, testMatch: /performance\.spec/, dependencies: ['desktop', 'responsive', 'android', 'iphone', 'small-phone', 'landscape'] },
   ],
-  webServer: {
-    // --strictPort: fail if the port is taken, since `baseURL` would point at whatever else is there
-    command: PROD ? `npx vite build && npx vite preview --port ${PORT} --strictPort` : `npx vite --port ${PORT} --strictPort`,
-    url: `http://localhost:${PORT}`,
-    // outside CI a server already on the port is used as it is: for a production run, that means it is not rebuilt
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  webServer: [
+    ...(SYNC ? [{
+      command: SYNC_BINARY,
+      url: SYNC + '/healthz',
+      env: {
+        CLOUDMILL_SYNC_ADDR: `127.0.0.1:${SYNC_PORT}`,
+        CLOUDMILL_SYNC_EPHEMERAL: '1',
+        // only the app under test may call it from a page
+        CLOUDMILL_SYNC_ORIGINS: `http://localhost:${PORT}`,
+        // every test shares a blueprint of its own, far faster than people do
+        CLOUDMILL_SYNC_ROOMS_PER_MINUTE: '100000',
+      },
+      reuseExistingServer: !process.env.CI,
+      timeout: 30_000,
+    }] : []),
+    {
+      // --strictPort: fail if the port is taken, since `baseURL` would point at whatever else is there
+      command: PROD ? `npx vite build && npx vite preview --port ${PORT} --strictPort` : `npx vite --port ${PORT} --strictPort`,
+      url: `http://localhost:${PORT}`,
+      // read by Vite when it builds or serves the app (src/collab/links.ts)
+      env: { VITE_SYNC_URL: SYNC },
+      // outside CI a server already on the port is used as it is: for a production run, that means it is not rebuilt
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+  ],
 })

@@ -9,3 +9,6 @@ test-results
 
 # misc
 /foo/
+
+# sync server build output
+/server/target/

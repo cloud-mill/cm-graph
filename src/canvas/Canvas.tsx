@@ -8,6 +8,7 @@ import { routeAll, routeToPoint } from '../core/router'
 import { arrowAt, drawingOf, lineOf, pathOf } from '../core/linePath'
 import { type Track, alignRun, coordsOf, dragRun, isManual, nearestRun, simplify, snapRun, straightness, trackOf, withTrack } from '../core/shape'
 import { SIDES, doorNear, magnet, portsOf, reachTo } from '../core/snap'
+import { carry as hold, dropAll } from '../core/carry'
 import { inArea, lineUp, spaceEvenly } from '../core/layout'
 import { type View, kindOf, moveItems, useStore, reended } from '../core/store'
 import { type AreaT, type Doc, type NodeT, type Side, MAX_SCALE, MIN_SCALE, centerOf, footOf, type EdgeT } from '../core/types'
@@ -22,6 +23,8 @@ import { haptic } from '../ui/device'
 import { straightenLinks, wrapSelectionInArea } from '../ui/actions'
 import { ContextMenu, type MenuState } from '../ui/ContextMenu'
 import { keys } from '../ui/atoms'
+import { Peers } from '../collab/Peers'
+import { pointAt, pointerWanted } from '../collab/live'
 
 /**
  * The interactive canvas: one surface that owns every pointer, touch and wheel gesture on the diagram, and the overlays
@@ -174,7 +177,7 @@ const STEADY_MAX = 40, FLOW_CROWDED = 120
  * for it is when the hand lets go: nothing is being followed by eye, and four frames of still dots are not seen.
  */
 export const BREATH_MS = 70
-/** Traffic stops when nothing has been touched for this long, and picks up at the first sign of life: a blueprint left open on a screen should not keep the machine working. */
+/** Traffic stops when nothing has been touched for this long, and picks up at the first sign of life: a blueprint left open on a screen should not keep the machine working. It also holds still for as long as the window is not the one in use (`data-away`). */
 const FLOW_SLEEP_MS = 120_000
 /** How long the view must hold still, in ms, before it counts as at rest: the layer is given back its own surface, and a view left between two pixels is put on them. */
 export const REST_MS = 140
@@ -271,7 +274,9 @@ export function Canvas() {
   // a ref so that the next pointer event, which can come before the next render, works from the latest. Always set both together
   const [liveDoc, setLiveDoc] = useState<Doc | null>(null)
   const liveRef = useRef<Doc | null>(null)
-  const setLive = (d: Doc | null) => { liveRef.current = d; setLiveDoc(d) }
+  // `hold` says so to whoever must not change the blueprint under a document that is about to be written over it (core/carry)
+  const setLive = (d: Doc | null) => { liveRef.current = d; setLiveDoc(d); hold('live', !!d) }
+  useEffect(() => dropAll, [])
   const [gaps, setGaps] = useState<Gap[]>([])
   const [dropArea, setDropArea] = useState<string | null>(null)
   const [hover, setHoverState] = useState<string | null>(null)
@@ -625,6 +630,19 @@ export function Canvas() {
     return () => { for (const name of signs) window.removeEventListener(name, stir); clearTimeout(timer) }
   }, [])
 
+  // ---- and it holds still in a window that is not the one in use. A blueprint open in several windows side by side,
+  // as it is for anyone trying a live session out, had every one of them drawing traffic at every frame: measured, one
+  // such window keeps built-in graphics two-thirds busy, and with two neither is given every frame. The window being
+  // worked in is the one that has the keyboard. Another mark for the stylesheet
+  useEffect(() => {
+    const mark = (away: boolean) => wrap.current?.toggleAttribute('data-away', away)
+    const left = () => mark(true), back = () => mark(false)
+    mark(!document.hasFocus())
+    window.addEventListener('blur', left)
+    window.addEventListener('focus', back)
+    return () => { window.removeEventListener('blur', left); window.removeEventListener('focus', back) }
+  }, [])
+
   // After every render. The bars are placed: they may be new, or anchored somewhere else. The layer is left to the frame
   // callback, with one exception: if the camera has turned. Everything in the layer has then just been drawn again for the
   // new angle, and for the view as it now stands (a turn keeps the point it turns about in place by moving the view with
@@ -786,6 +804,8 @@ export function Canvas() {
   }, [placing])
 
   const onPointerDown = (e: React.PointerEvent) => {
+    // a press works from the blueprint as it finds it: nobody else's change is let into it until the press is over (core/carry)
+    hold(e.pointerId, true)
     setMenu(null)
     if (placing) return
     if (quick) closeQuick()
@@ -1149,6 +1169,11 @@ export function Canvas() {
       const text = `X ${n(hx)}  Y ${n(hy)}`
       if (text !== hudText.current) { hudText.current = text; hud.el.textContent = text }
     }
+    // where this pointer is, for the others on a shared blueprint. A finger is not a pointer: it is only there while it is doing something
+    if (e.pointerType !== 'touch' && pointerWanted()) {
+      const [wx, wy] = toWorld(e.clientX, e.clientY)
+      pointAt([Math.round(wx * 100) / 100, Math.round(wy * 100) / 100])
+    }
     if (!d) { if (e.pointerType !== 'touch') trackHover(e); return }
     const st = useStore.getState()
     if (CARRIES.has(d.mode)) {
@@ -1253,6 +1278,7 @@ export function Canvas() {
    * away): that ends a drag in the same way, but is never a tap, a flick or a request for a menu, hence the checks on `e.type`.
    */
   const onPointerUp = (e: React.PointerEvent) => {
+    hold(e.pointerId, false)
     clearTimeout(press.current)
     if (e.pointerType === 'touch') {
       const g = gesture.current
@@ -1501,7 +1527,7 @@ export function Canvas() {
   return (
     <div ref={wrap} className={'canvas-wrap' + (intro ? ' intro' : '') + (busy ? ' busy' : '') + (fx ? ' fx' : '') + (steady ? ' steady' : '') + (orbiting || turning ? ' turning' : '') + (inSight > FLOW_CROWDED ? ' flow-12' : inSight > STEADY_MAX ? ' flow-20' : '')} data-tool={tool}>
       <div ref={ref} className="canvas-surface" style={{ cursor }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp} onPointerEnter={measure} onPointerLeave={() => { over.current = null; setHover(null) }} onContextMenu={onContextMenu} onDoubleClick={onDoubleClick}>
+        onPointerCancel={onPointerUp} onPointerEnter={measure} onPointerLeave={() => { over.current = null; setHover(null); pointAt(null) }} onContextMenu={onContextMenu} onDoubleClick={onDoubleClick}>
         <div ref={pan} className="canvas-pan">
           {/* One pixel that can barely be told from none, drawn in the layer but outside the element that carries the zoom.
               It is what keeps the zoom part of the drawing. With everything in the layer inside that element, Chrome
@@ -1766,6 +1792,8 @@ export function Canvas() {
               })}
             </g>
           </svg>
+          {/* the others on a shared blueprint: their pointers and what they have selected, over everything of this user's own */}
+          {fitted && <Peers doc={shown} proj={proj} style={atZoom} />}
           </div>
         </div>
         {/* a selection box is a rectangle on the glass, not on the ground: it is drawn over the canvas and does not pan with it */}

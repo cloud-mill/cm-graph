@@ -95,6 +95,9 @@ on each cloud.
   history.
 - **Share by link.** The whole diagram is compressed into the URL, so there is
   nothing to upload and nothing to sign in to.
+- **Work on it together.** Start a live session and send the link. Everyone on
+  it edits the same blueprint at once, sees who is there and where they are
+  pointing, and keeps working offline. One link edits, another only looks.
 - **Export** to PNG, SVG, Terraform, JSON and CSV.
 - **At home on a phone.** A layout of its own with map-style gestures: drag,
   pinch, twist to turn, two fingers to tilt. It installs to the home screen.
@@ -123,6 +126,7 @@ Open <http://localhost:5183> and start from a sample blueprint.
 | `npm run build`    | Typecheck and build for production                |
 | `npm test`         | Unit and component tests                          |
 | `npm run test:e2e` | End-to-end tests in Google Chrome                 |
+| `npm run test:sync`| Live collaboration against the real sync server   |
 | `npm run verify`   | Everything: types, lint, tests, build, end-to-end |
 | `npm run bench`    | Measure frame times on blueprints of any size     |
 
@@ -134,13 +138,18 @@ the canvas to prove it stays sharp at every frame of a zoom.
 ## Under the hood
 
 React 19, TypeScript, Zustand and Vite. The canvas is plain SVG with no drawing
-library, and there is no backend.
+library, and the app needs no backend. Live sessions are the one thing that
+does: they run through a small sync server in Rust ([`server/`](server)), and
+stay out of the app until it is built with `VITE_SYNC_URL` pointing at one.
 
 ```
 src/core     projection maths, catalog and pricing, routing, layout, advisor,
              Terraform import and export, storage
 src/canvas   isometric models, the renderer, the interactive canvas, image export
 src/ui       editor shell, panels, dialogs, dashboard
+src/sync     the offline-first sync client: local copy, send queue, merge
+src/collab   live sessions: blueprint to records and back, presence, links
+server       the sync server: rooms opened by link, rules, presence
 ```
 
 One pure renderer draws the editor, the thumbnails, the previews and the

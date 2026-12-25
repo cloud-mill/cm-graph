@@ -9,13 +9,16 @@ import { analyze } from '../core/advisor'
 import { docCost, money, nodeColor, nodeName } from '../core/catalog'
 import { makeCam, normYaw, poly, pt, upright } from '../core/iso'
 import { type Panel, type Tool, coalesce, enableAutosave, flushSave, useStore } from '../core/store'
-import { getPref, loadDoc, setPref } from '../core/storage'
+import { getPref, loadDoc, setPref, setTraffic } from '../core/storage'
 import { IconBtn, Logo, Segmented, useTween, focusPending, keys, typeAhead } from './atoms'
 import { saveVersion, selectAll, tidy } from './actions'
 import { AdvisorPanel } from './AdvisorPanel'
 import { BudgetPanel } from './BudgetPanel'
 import { CommandPalette } from './CommandPalette'
 import { ExportDialog, HistoryDialog, ImportDialog, ShareDialog, ShortcutsDialog } from './Dialogs'
+import { LiveBar } from '../collab/LiveBar'
+import { syncUrl, useLinks } from '../collab/links'
+import { attach } from '../collab/live'
 import { Inspector } from './Inspector'
 import { CloudSeg, Palette } from './Palette'
 import { footOf } from '../core/types'
@@ -60,6 +63,7 @@ function TopBar({ phone }: { phone?: boolean }) {
         <input className="doc-name" value={name} spellCheck={false} aria-label="Blueprint name" enterKeyHint="done"
           onChange={(e) => coalesce('docname', (d) => ({ ...d, name: e.target.value }))} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
         <span className={'save-dot' + (saveFailed ? ' failed' : saved ? '' : ' busy')} role="status" aria-label={saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving'} />
+        <LiveBar phone />
       </div>
       <div className="island">
         <IconBtn title="Undo" onClick={s.undo} disabled={!canUndo}><Undo2 size={17} /></IconBtn>
@@ -77,6 +81,7 @@ function TopBar({ phone }: { phone?: boolean }) {
           onChange={(e) => coalesce('docname', (d) => ({ ...d, name: e.target.value }))} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           style={{ width: `calc(${Math.max(6, name.length)} * 0.56em + 22px)` }} />
         <span className={'save-state' + (saveFailed ? ' failed' : saved ? '' : ' busy')} aria-live="polite"><i />{saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving'}</span>
+        <LiveBar />
         <span className="sep" />
         <IconBtn title="Library" kbd="[" active={showLib} onClick={() => s.set({ showLib: !showLib, ...(narrow() && !showLib ? { showInsp: false } : {}) })}><PanelLeft size={15} /></IconBtn>
         <span className="hide-sm">
@@ -130,7 +135,7 @@ function Toolbar() {
         <IconBtn key={t.id} title={t.label} kbd={t.kbd} active={tool === t.id} onClick={() => s.set({ tool: t.id, placing: null })}><t.icon size={16} /></IconBtn>
       ))}
       <hr />
-      <IconBtn title="Traffic animation" active={flow} onClick={() => s.set({ flow: !flow })}><Activity size={16} /></IconBtn>
+      <IconBtn title="Traffic animation" active={flow} onClick={() => { setTraffic(useStore.getState().doc.id, !flow); s.set({ flow: !flow }) }}><Activity size={16} /></IconBtn>
       <IconBtn title="Grid" kbd="G" active={showGrid} onClick={() => s.set({ showGrid: !showGrid })}><Grid3x3 size={16} /></IconBtn>
       {/* off, everything stays exactly where it is put. On, components keep to the grid and lines are drawn to what they line up with. The choice is remembered across sessions */}
       <IconBtn title={snap ? 'Snap to grid: on' : 'Snap to grid: off'} kbd="S" active={snap} onClick={() => { setPref('snap', !snap); s.set({ snap: !snap }) }}><Magnet size={16} /></IconBtn>
@@ -561,6 +566,14 @@ export function Editor({ id }: { id: string }) {
     return () => { flushSave(); enableAutosave(false); window.removeEventListener('beforeunload', flush) }
     // `loaded` is a dependency so that the store losing this blueprint (it is module state, and can be replaced under us) loads it again
   }, [id, loaded])
+  // A blueprint that is shared syncs for as long as it is open (collab/live). Keyed by the token and not by the link:
+  // the link is rewritten once the room has its first copy, and that is no reason to start over
+  const token = useLinks((st) => st.links[id]?.token)
+  useEffect(() => {
+    const link = useLinks.getState().links[id]
+    if (!loaded || !link || !syncUrl()) return
+    return attach(id, link)
+  }, [id, loaded, token])
   const title = useStore((st) => st.doc.name)
   useEffect(() => { document.title = (title || 'Untitled') + ' · CloudMill Graph' }, [title])
   const showLib = useStore((st) => st.showLib)

@@ -1,0 +1,58 @@
+# The sync server as a systemd service.
+#
+#   /opt/cloudmill-sync/cloudmill-sync   the binary (cargo build --release)
+#   /etc/cloudmill-sync/env              its settings (see env.example)
+#   /var/lib/cloudmill-sync              its data, made by systemd, readable by the service alone
+#
+# Install as /etc/systemd/system/cloudmill-sync.service, then
+#   systemctl daemon-reload && systemctl enable --now cloudmill-sync
+
+[Unit]
+Description=CloudMill Graph sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cloudmill
+Group=cloudmill
+EnvironmentFile=/etc/cloudmill-sync/env
+ExecStart=/opt/cloudmill-sync/cloudmill-sync
+StateDirectory=cloudmill-sync
+StateDirectoryMode=0700
+
+# It closes its streams and finishes what it is doing on SIGTERM. Whatever it
+# had answered for is on disk already, so a restart loses nothing.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=always
+RestartSec=2
+
+# One open stream per connected person: the usual limit of 1024 files would be
+# the limit on people.
+LimitNOFILE=65536
+
+# It needs the network and its own directory, and is given nothing else.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

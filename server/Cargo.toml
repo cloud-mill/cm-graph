@@ -1,0 +1,33 @@
+[package]
+name = "cloudmill-sync"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+description = "The sync server behind live collaboration in CloudMill Graph: Conflux over HTTP, rooms opened by link, and presence"
+publish = false
+
+# Conflux is not published: this expects its repository next to this one (../conflux from the root of this repository).
+[dependencies]
+conflux-core = { path = "../../conflux/crates/conflux-core" }
+conflux-server = { path = "../../conflux/crates/conflux-server" }
+conflux-server-sqlite = { path = "../../conflux/crates/conflux-server-sqlite" }
+
+async-trait = "0.1"
+axum = "0.8"
+futures-util = "0.3"
+getrandom = "0.2"
+# the same SQLite as Conflux's own stores: two copies of it cannot be linked into one program
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+
+[dev-dependencies]
+conflux-client = { path = "../../conflux/crates/conflux-client" }
+conflux-http = { path = "../../conflux/crates/conflux-http" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+tempfile = "3"

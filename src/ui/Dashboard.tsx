@@ -11,6 +11,8 @@ import { type Doc, emptyDoc } from '../core/types'
 import { navigate as go } from '../core/nav'
 
 import { Logo, onActivate } from './atoms'
+import { useLinks } from '../collab/links'
+import { leave } from '../collab/live'
 
 // Reading and writing Terraform, and the dialog that imports it, are not needed to draw this page. They come with the
 // editor's code (see ./editing), which is fetched once this page is idle, when the pointer first comes to an Import
@@ -140,7 +142,10 @@ function LivePreview({ doc, theme, auto, labels = false, flow = false, onYaw }: 
   )
 }
 
-/** A stored blueprint's card. Deleting takes two presses: the second button appears focused, and goes away if focus leaves it. */
+/**
+ * A stored blueprint's card. Deleting takes two presses: the second button appears focused, and goes away if focus leaves it.
+ * Deleting a shared blueprint deletes this browser's copy and what it kept of the room; the room itself is everyone's, and stays.
+ */
 function DocCard({ meta, theme, onChange }: { meta: DocMeta; theme: 'dark' | 'light'; onChange: () => void }) {
   const doc = useMemo(() => loadDoc(meta.id), [meta.id, meta.updatedAt])
   const [confirm, setConfirm] = useState(false)
@@ -148,6 +153,8 @@ function DocCard({ meta, theme, onChange }: { meta: DocMeta; theme: 'dark' | 'li
   // its picture is drawn when the card is about to come into view: far down a long list, it never is
   const near = useNear(card)
   const cost = useMemo(() => (doc ? docCost(doc).total : 0), [doc])
+  // a blueprint that is shared says so: opening it joins whoever else is in it
+  const live = useLinks((s) => !!s.links[meta.id])
   if (!doc) return null
   return (
     <div className="card doc" ref={card}>
@@ -155,12 +162,12 @@ function DocCard({ meta, theme, onChange }: { meta: DocMeta; theme: 'dark' | 'li
       <div className="card-art">{!doc.nodes.length ? <span className="label dim">Empty plane</span> : near ? <LivePreview doc={doc} theme={theme} /> : null}</div>
       <div className="card-body">
         <h3>{doc.name || 'Untitled'}</h3>
-        <div className="card-meta"><span>{String(doc.nodes.length).padStart(2, '0')} nodes</span><span>{money(cost, true)}/mo</span><span>{ago(meta.updatedAt)}</span></div>
+        <div className="card-meta">{live && <span className="card-live">Live</span>}<span>{String(doc.nodes.length).padStart(2, '0')} nodes</span><span>{money(cost, true)}/mo</span><span>{ago(meta.updatedAt)}</span></div>
       </div>
       <div className="card-actions">
         <button className="icon-btn" aria-label="Duplicate" onClick={() => { duplicateDoc(meta.id); onChange() }}><Copy size={13} /><span className="tip">Duplicate</span></button>
         {confirm
-          ? <button className="btn sm danger-solid" onClick={() => { deleteDoc(meta.id); onChange() }} onBlur={() => setConfirm(false)} autoFocus>Delete?</button>
+          ? <button className="btn sm danger-solid" onClick={() => { leave(meta.id); deleteDoc(meta.id); onChange() }} onBlur={() => setConfirm(false)} autoFocus>Delete?</button>
           : <button className="icon-btn" aria-label="Delete" onClick={() => setConfirm(true)}><Trash2 size={13} /><span className="tip">Delete</span></button>}
       </div>
     </div>

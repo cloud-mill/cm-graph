@@ -16,7 +16,7 @@ type ScreenName = 'Dashboard' | 'Editor'
 const screens: { Dashboard?: ComponentType; Editor?: ComponentType<{ id: string }> } = {}
 const fetching: Partial<Record<ScreenName, Promise<void>>> = {}
 /** Which screen an address shows. A shared link ends in the editor, so that is what it will need. */
-export const screenFor = (hash: string): ScreenName => (/^#\/[ds]\//.test(hash) ? 'Editor' : 'Dashboard')
+export const screenFor = (hash: string): ScreenName => (/^#\/[dsc]\//.test(hash) ? 'Editor' : 'Dashboard')
 // (each `import()` on a line of its own: written as two arms of one expression, the build fetches what both need whichever is taken)
 const fetchers: Record<ScreenName, () => Promise<void>> = {
   Editor: () => import('./ui/editing').then((m) => { screens.Editor = m.Editor }),
@@ -46,6 +46,7 @@ function useScreen(name: ScreenName): boolean {
  *   #/            the dashboard
  *   #/d/<id>      the editor, on the blueprint stored under that id
  *   #/s/<payload> a shared link: the whole blueprint is in the payload
+ *   #/c/<token>   a live link: the blueprint is on the sync server, and the token is the way in (collab/links)
  *
  * The address is the only routing state. Moving between pages goes through
  * `navigate` in core/nav, which is also where browser history is handled.
@@ -99,7 +100,7 @@ function Screen({ hash }: { hash: string }) {
   const { Editor, Dashboard } = screens
   // the editor is keyed by blueprint id, so opening another one starts it from nothing
   if (doc) return ready && Editor ? <Editor id={doc[1]} key={doc[1]} /> : <div className="boot" />
-  if (hash.startsWith('#/s/')) return <div className="boot" />
+  if (hash.startsWith('#/s/') || hash.startsWith('#/c/')) return <div className="boot" />
   return ready && Dashboard ? <Dashboard /> : <div className="boot" />
 }
 
@@ -124,7 +125,24 @@ export default function App() {
     return () => { live = false }
   }, [hash])
 
-  // The boundary is keyed by the kind of screen ('#/d/', '#/s/' or '#/'), so leaving a crashed screen for another kind
+  // live links: join the room the link opens, then open the blueprint this browser keeps of it. Replaced for the same
+  // reason, and for one more: the token is the way in, and is not left in the address bar or in history
+  useEffect(() => {
+    const m = hash.match(/^#\/c\/(.+)$/)
+    if (!m) return
+    let live = true
+    import('./collab/live').then(({ join }) => join(m[1])).then(
+      (id) => { if (live) location.replace('#/d/' + id) },
+      (e) => {
+        if (!live) return
+        useStore.getState().toast(e instanceof Error && e.name === 'SyncServerError' ? e.message : 'That live link could not be opened', 'warn')
+        location.replace('#/')
+      },
+    )
+    return () => { live = false }
+  }, [hash])
+
+  // The boundary is keyed by the kind of screen ('#/d/', '#/s/', '#/c/' or '#/'), so leaving a crashed screen for another kind
   // clears the failure.
   return (
     <>

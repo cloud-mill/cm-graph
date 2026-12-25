@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  addSnapshot, coerceDoc, decodeShare, deleteDoc, duplicateDoc, encodeShare, getPref, listDocs, listSnapshots, loadDoc, removeSnapshot, saveDoc, setPref,
+  addSnapshot, coerceDoc, decodeShare, deleteDoc, duplicateDoc, encodeShare, getPref, getTraffic, listDocs, listSnapshots, loadDoc, removeSnapshot, saveDoc, setPref, setTraffic,
 } from './storage'
 import { TEMPLATES } from './templates'
 import { emptyDoc } from './types'
@@ -125,6 +125,30 @@ describe('versions', () => {
     expect(names).toHaveLength(20)
     expect(names[0]).toBe('v25')
     expect(names[19]).toBe('v6')
+  })
+})
+
+describe('traffic, a choice kept with each blueprint', () => {
+  it('is on until switched off, and switching one blueprint leaves the others as they were', () => {
+    expect(getTraffic('a')).toBe(true)
+    setTraffic('a', false)
+    expect(getTraffic('a')).toBe(false)
+    expect(getTraffic('b')).toBe(true)
+    setTraffic('a', true)
+    expect(getTraffic('a')).toBe(true)
+  })
+  it('follows the preference on a blueprint that has never been switched, and its own choice once it has', () => {
+    setPref('flow', false)
+    expect(getTraffic('a')).toBe(false)
+    setTraffic('a', true)
+    expect(getTraffic('a')).toBe(true)
+    expect(getTraffic('b')).toBe(false)
+  })
+  it('is forgotten with the blueprint', () => {
+    saveDoc({ ...docOf(), id: 'a' })
+    setTraffic('a', false)
+    deleteDoc('a')
+    expect(getTraffic('a')).toBe(true)
   })
 })
 

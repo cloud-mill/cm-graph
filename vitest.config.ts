@@ -13,7 +13,8 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],
-      exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/main.tsx', 'src/vite-env.d.ts'],
+      // `sync/idb.ts` needs a real IndexedDB, which Node has not got: it is checked in the browser, by e2e/sync-store.spec.ts
+      exclude: ['src/**/*.test.{ts,tsx}', 'src/**/*.itest.ts', 'src/test/**', 'src/main.tsx', 'src/vite-env.d.ts', 'src/sync/api.ts', 'src/sync/idb.ts'],
       reporter: ['text', 'html', 'json-summary'],
       reportsDirectory: 'coverage',
       // a floor, not a target: the build fails if coverage slips below it

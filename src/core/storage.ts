@@ -1,10 +1,10 @@
-import { type Doc, MAX_SCALE, MIN_SCALE } from './types'
+import { type AreaT, type Doc, type EdgeT, type LabelT, MAX_SCALE, MIN_SCALE, type NodeT } from './types'
 import { uid } from './types'
 
 /**
  * Persistence: blueprints, their named versions and preferences in `localStorage`, and share links.
  * There is no server. Keys, all under the prefix below: `index` (the list the dashboard shows), `doc:<id>`,
- * `snaps:<id>` and `pref:<name>`.
+ * `snaps:<id>`, `flow:<id>` and `pref:<name>`.
  *
  * Storage can be full, blocked or hand-edited, so reading and writing it never throws: a read that fails gives the
  * fallback, and a write says whether it worked. A blueprint read from storage, a file or a link is passed through
@@ -83,6 +83,7 @@ export function deleteDoc(id: string) {
   try {
     localStorage.removeItem(K + 'doc:' + id)
     localStorage.removeItem(K + 'snaps:' + id)
+    localStorage.removeItem(K + 'flow:' + id)
   } catch { /* storage unavailable: nothing to remove */ }
   write('index', readIndex().filter((m) => m.id !== id))
 }
@@ -113,6 +114,74 @@ export const getPref = <T,>(key: string, fallback: T) => read<T>('pref:' + key, 
 export const setPref = (key: string, v: unknown) => write('pref:' + key, v)
 
 /**
+ * Whether a blueprint's traffic is shown moving. The choice belongs to the blueprint, in this browser: switching it off
+ * on one leaves every other blueprint as it was, and nobody else working on a shared one is told. A blueprint on which
+ * it has never been switched follows `pref:flow`, which is on unless something has set it.
+ */
+export const getTraffic = (docId: string) => read<unknown>('flow:' + docId, getPref<unknown>('flow', true)) !== false
+export const setTraffic = (docId: string, on: boolean) => write('flow:' + docId, on)
+
+// ---- repairing what is read ---------------------------------------------------------------------------------
+// One function per kind of thing, each taking anything at all and giving back a well-formed item (or, for a component
+// with no type, nothing). `coerceDoc` runs them over a whole blueprint; a shared blueprint runs them over one record at
+// a time as it arrives from somebody else (see collab/records). Neither looks at ids: who is who is the caller's to say.
+
+const str = (v: any, d = '') => (typeof v === 'string' ? v : d)
+const opt = (v: any) => (typeof v === 'string' && v ? v : undefined)
+const num = (v: any, d = 0) => (typeof v === 'number' && isFinite(v) ? v : d)
+const isObj = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v)
+const SIDES = ['n', 'e', 's', 'w']
+
+/** A component from untrusted data, under the id given. Null when it has no type: nothing could be drawn for it. */
+export function coerceNode(x: any, id: string): NodeT | null {
+  if (!isObj(x) || typeof x.type !== 'string') return null
+  return {
+    id, type: x.type, x: num(x.x), y: num(x.y), name: opt(x.name),
+    props: isObj(x.props) ? x.props : {}, color: opt(x.color), notes: opt(x.notes), link: opt(x.link),
+    // sizes outside the supported range are dropped rather than trusted
+    ...(typeof x.scale === 'number' && x.scale !== 1 && x.scale >= MIN_SCALE && x.scale <= MAX_SCALE ? { scale: x.scale } : {}),
+  }
+}
+
+/** A connection from untrusted data, under the id given. Its ends are kept as they are: whether they exist is the caller's to check. */
+export function coerceEdge(e: any, id: string): EdgeT {
+  return {
+    id, from: e.from, to: e.to, label: opt(e.label), color: opt(e.color),
+    style: ['solid', 'dashed', 'dotted'].includes(e.style) ? e.style : 'solid',
+    arrow: ['none', 'end', 'both'].includes(e.arrow) ? e.arrow : 'end', width: num(e.width) > 0 && num(e.width) <= 20 ? num(e.width) : 2,
+    // what the line means and how it was shaped: all optional, so older files read as plain automatic connections
+    ...(['request', 'data', 'event', 'replication', 'dependency'].includes(e.kind) ? { kind: e.kind } : {}),
+    ...(opt(e.protocol) ? { protocol: String(e.protocol).slice(0, 40) } : {}),
+    ...(opt(e.port) ? { port: String(e.port).slice(0, 40) } : {}),
+    ...(['drawn', 'imported', 'inferred'].includes(e.origin) ? { origin: e.origin } : {}),
+    ...(Array.isArray(e.via) && e.via.length && e.via.length <= 64 && e.via.every((p: any) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+      ? { via: e.via.map((p: any) => [p[0], p[1]] as [number, number]) } : {}),
+    ...(SIDES.includes(e.fromSide) ? { fromSide: e.fromSide } : {}),
+    ...(SIDES.includes(e.toSide) ? { toSide: e.toSide } : {}),
+    ...(e.shape === 'direct' || e.shape === 'curved' ? { shape: e.shape } : {}),
+    ...(Array.isArray(e.runs) && e.runs.length <= 64 && e.runs.every((v: any) => Number.isFinite(v)) ? { runs: e.runs.map(Number) } : {}),
+    ...(Number.isFinite(e.fromAt) ? { fromAt: e.fromAt } : {}),
+    ...(Number.isFinite(e.toAt) ? { toAt: e.toAt } : {}),
+    // a planned path is only ever followed while its key still matches the diagram, so a damaged one is simply planned again
+    ...(e.plan && typeof e.plan.key === 'string' && SIDES.includes(e.plan.fromSide) && SIDES.includes(e.plan.toSide) && Array.isArray(e.plan.pts) && e.plan.pts.length >= 2 && e.plan.pts.length <= 130 && e.plan.pts.every((p: any) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+      ? { plan: { key: e.plan.key, fromSide: e.plan.fromSide, toSide: e.plan.toSide, pts: e.plan.pts.map((p: any) => [Number(p[0]), Number(p[1])]) } } : {}),
+  }
+}
+
+/** An area from untrusted data, under the id given. */
+export function coerceArea(a: any, id: string): AreaT {
+  return {
+    id, x: num(a.x), y: num(a.y), w: Math.max(1, num(a.w, 4)), d: Math.max(1, num(a.d, 4)), name: str(a.name, 'Area'),
+    color: str(a.color, '#8F6FF2'), kind: ['vpc', 'subnet', 'zone', 'group'].includes(a.kind) ? a.kind : 'group',
+  }
+}
+
+/** A label from untrusted data, under the id given. */
+export function coerceLabel(l: any, id: string): LabelT {
+  return { id, x: num(l.x), y: num(l.y), text: str(l.text, 'Label'), size: num(l.size) > 0 && num(l.size) <= 400 ? num(l.size) : 20, color: opt(l.color), dir: l.dir === 'y' ? 'y' : 'x' }
+}
+
+/**
  * Validate and normalise untrusted JSON into a Doc (imports, share links, and whatever is in storage).
  * Null only when it is not a blueprint at all (no `nodes` list). Otherwise it repairs and never refuses, because
  * the rest of the app assumes what this guarantees:
@@ -125,58 +194,20 @@ export const setPref = (key: string, v: unknown) => write('pref:' + key, v)
  */
 export function coerceDoc(raw: any): Doc | null {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.nodes)) return null
-  const s = (v: any, d = '') => (typeof v === 'string' ? v : d)
-  const opt = (v: any) => (typeof v === 'string' && v ? v : undefined)
-  const n = (v: any, d = 0) => (typeof v === 'number' && isFinite(v) ? v : d)
-  const obj = (v: any) => !!v && typeof v === 'object' && !Array.isArray(v)
-  const list = (v: any): any[] => (Array.isArray(v) ? v.filter(obj) : [])
+  const list = (v: any): any[] => (Array.isArray(v) ? v.filter(isObj) : [])
   // ids must be unique for selection and rendering; a repeat gets a fresh one
   const seen = new Set<string>()
-  const idOf = (v: any) => { let id = s(v); if (!id || seen.has(id)) id = uid(); seen.add(id); return id }
-  const nodes = list(raw.nodes)
-    .filter((x) => typeof x.type === 'string')
-    .map((x) => ({
-      id: idOf(x.id), type: x.type, x: n(x.x), y: n(x.y), name: opt(x.name),
-      props: obj(x.props) ? x.props : {}, color: opt(x.color), notes: opt(x.notes), link: opt(x.link),
-      // sizes outside the supported range are dropped rather than trusted
-      ...(typeof x.scale === 'number' && x.scale !== 1 && x.scale >= MIN_SCALE && x.scale <= MAX_SCALE ? { scale: x.scale } : {}),
-    }))
+  const idOf = (v: any) => { let id = str(v); if (!id || seen.has(id)) id = uid(); seen.add(id); return id }
+  const nodes = list(raw.nodes).filter((x) => typeof x.type === 'string').map((x) => coerceNode(x, idOf(x.id))!)
   const ids = new Set(nodes.map((x) => x.id))
   return {
     id: uid(),
-    name: s(raw.name, 'Imported blueprint'),
-    region: s(raw.region, 'us-east-1'),
+    name: str(raw.name, 'Imported blueprint'),
+    region: str(raw.region, 'us-east-1'),
     nodes,
-    edges: list(raw.edges)
-      .filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
-      .map((e) => ({
-        id: idOf(e.id), from: e.from, to: e.to, label: opt(e.label), color: opt(e.color),
-        style: ['solid', 'dashed', 'dotted'].includes(e.style) ? e.style : 'solid',
-        arrow: ['none', 'end', 'both'].includes(e.arrow) ? e.arrow : 'end', width: n(e.width) > 0 && n(e.width) <= 20 ? n(e.width) : 2,
-        // what the line means and how it was shaped: all optional, so older files read as plain automatic connections
-        ...(['request', 'data', 'event', 'replication', 'dependency'].includes(e.kind) ? { kind: e.kind } : {}),
-        ...(opt(e.protocol) ? { protocol: String(e.protocol).slice(0, 40) } : {}),
-        ...(opt(e.port) ? { port: String(e.port).slice(0, 40) } : {}),
-        ...(['drawn', 'imported', 'inferred'].includes(e.origin) ? { origin: e.origin } : {}),
-        ...(Array.isArray(e.via) && e.via.length && e.via.length <= 64 && e.via.every((p: any) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-          ? { via: e.via.map((p: any) => [p[0], p[1]] as [number, number]) } : {}),
-        ...(['n', 'e', 's', 'w'].includes(e.fromSide) ? { fromSide: e.fromSide } : {}),
-        ...(['n', 'e', 's', 'w'].includes(e.toSide) ? { toSide: e.toSide } : {}),
-        ...(e.shape === 'direct' || e.shape === 'curved' ? { shape: e.shape } : {}),
-        ...(Array.isArray(e.runs) && e.runs.length <= 64 && e.runs.every((v: any) => Number.isFinite(v)) ? { runs: e.runs.map(Number) } : {}),
-        ...(Number.isFinite(e.fromAt) ? { fromAt: e.fromAt } : {}),
-        ...(Number.isFinite(e.toAt) ? { toAt: e.toAt } : {}),
-        // a planned path is only ever followed while its key still matches the diagram, so a damaged one is simply planned again
-        ...(e.plan && typeof e.plan.key === 'string' && ['n', 'e', 's', 'w'].includes(e.plan.fromSide) && ['n', 'e', 's', 'w'].includes(e.plan.toSide) && Array.isArray(e.plan.pts) && e.plan.pts.length >= 2 && e.plan.pts.length <= 130 && e.plan.pts.every((p: any) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-          ? { plan: { key: e.plan.key, fromSide: e.plan.fromSide, toSide: e.plan.toSide, pts: e.plan.pts.map((p: any) => [Number(p[0]), Number(p[1])]) } } : {}),
-      })),
-    areas: list(raw.areas).map((a) => ({
-      id: idOf(a.id), x: n(a.x), y: n(a.y), w: Math.max(1, n(a.w, 4)), d: Math.max(1, n(a.d, 4)), name: s(a.name, 'Area'),
-      color: s(a.color, '#8F6FF2'), kind: ['vpc', 'subnet', 'zone', 'group'].includes(a.kind) ? a.kind : 'group',
-    })),
-    labels: list(raw.labels).map((l) => ({
-      id: idOf(l.id), x: n(l.x), y: n(l.y), text: s(l.text, 'Label'), size: n(l.size) > 0 && n(l.size) <= 400 ? n(l.size) : 20, color: opt(l.color), dir: l.dir === 'y' ? 'y' : 'x',
-    })),
+    edges: list(raw.edges).filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to).map((e) => coerceEdge(e, idOf(e.id))),
+    areas: list(raw.areas).map((a) => coerceArea(a, idOf(a.id))),
+    labels: list(raw.labels).map((l) => coerceLabel(l, idOf(l.id))),
     createdAt: Date.now(),
     updatedAt: Date.now(),
   }

@@ -8,6 +8,11 @@ import { useStore } from '../core/store'
 import { TEMPLATES } from '../core/templates'
 import { docOf, node, resetStore } from '../test/helpers'
 import { Dashboard } from './Dashboard'
+import { useLinks } from '../collab/links'
+
+// what a browser kept of a room is thrown away by the session's module: here it only has to be asked
+const forgotten = vi.hoisted(() => [] as string[])
+vi.mock('../collab/session', () => ({ openSession: async () => ({ close: async () => {} }), forget: async (room: string) => { forgotten.push(room) } }))
 
 // these render whole screens; leave headroom for a busy machine
 vi.setConfig({ testTimeout: 20_000 })
@@ -372,5 +377,35 @@ describe('live previews', () => {
     unmount()
     expect(cancel).toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('shared blueprints in the list', () => {
+  const ROOM = 'ab'.repeat(16)
+  const link = { room: ROOM, token: `${ROOM}.e${'cd'.repeat(24)}`, role: 'edit' as const, seeded: true }
+  beforeEach(() => { useLinks.setState({ links: {} }); forgotten.length = 0 })
+
+  it('marks the ones that are shared', () => {
+    stored('d1', 'Shop')
+    stored('d2', 'Blog')
+    useLinks.setState({ links: { d1: link } })
+    render(<Dashboard />)
+    expect(within(card('Shop')).getByText('Live')).toHaveClass('card-live')
+    expect(within(card('Blog')).queryByText('Live')).toBeNull()
+    // and stops marking one the moment it is no longer shared
+    act(() => useLinks.getState().setLink('d1', null))
+    expect(within(card('Shop')).queryByText('Live')).toBeNull()
+  })
+
+  it('forgets the way in, and what was kept of the room, when a shared one is deleted', async () => {
+    stored('d1', 'Shop')
+    useLinks.getState().setLink('d1', link)
+    render(<Dashboard />)
+    await userEvent.click(within(card('Shop')).getByRole('button', { name: 'Delete' }))
+    await userEvent.click(within(card('Shop')).getByRole('button', { name: 'Delete?' }))
+    expect(loadDoc('d1')).toBeNull()
+    expect(useLinks.getState().links).toEqual({})
+    expect(localStorage.getItem('stratum:links')).toBe('{}')
+    await waitFor(() => expect(forgotten).toEqual([ROOM]))
   })
 })

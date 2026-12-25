@@ -5,7 +5,7 @@ import { inArea } from './layout'
 import { guessKind, kindInfo } from './links'
 import { bendAt, isShaped, keepPath, lineUpEnds, shifted, straighten, tidyKinks, unbend, unshaped } from './shape'
 import { planKey, withPlans } from './router'
-import { getPref, saveDoc, setPref } from './storage'
+import { getPref, getTraffic, saveDoc, setPref } from './storage'
 import { type AreaT, type Doc, type EdgeT, type LabelT, type LinkKind, type NodeT, type PricingModel, type Side, emptyDoc, uid } from './types'
 
 /**
@@ -66,6 +66,8 @@ interface State {
   saved: boolean
   /** the last autosave could not be written (storage full or blocked) */
   saveFailed: boolean
+  /** the blueprint may be looked at but not changed: it is shared, and this is the viewing end of it (see collab/). Every edit, undo and redo does nothing */
+  readOnly: boolean
   /** a counter, not a value: adding one asks the inspector to put the cursor in the name field of what is selected */
   focusName: number
   /** floating panels */
@@ -89,9 +91,22 @@ interface State {
   apply: (fn: (d: Doc) => Doc, transient?: boolean) => void
   /** Make an undo step of the document as it is now, without changing it, so that transient changes after it undo back to here */
   checkpoint: () => void
-  /** Undo and redo put a stored document back as it was, plans included: nothing is planned again */
+  /**
+   * Undo and redo put a stored document back as it was, plans included. On a blueprint nobody else is changing that is
+   * all there is to it. On a shared one a stored document has since taken in what the others did (see `absorb`), so a
+   * line in it may have lost an end or have a path planned for somewhere a component no longer stands: such a line is
+   * left out, or planned again, on the way back in.
+   */
   undo: () => void
   redo: () => void
+  /**
+   * Take in a change that was made somewhere else, on a shared blueprint. It is not an edit of the user's own, so it makes
+   * no undo step. `doc` is the blueprint with the change in it, and `rebase` makes the same change to a document as it
+   * was at some earlier point: every stored undo and redo step is passed through it, so that undoing afterwards takes
+   * back what this user did and leaves what the others did alone. Works on a read-only blueprint, which is how a viewer
+   * sees anything at all.
+   */
+  absorb: (doc: Doc, rebase: (d: Doc) => Doc) => void
   /** `additive` toggles each id in or out of the selection instead of replacing it */
   select: (ids: string[], additive?: boolean) => void
   /** Set interface state directly. Not for `doc`: that would skip planning, history and the unsaved mark */
@@ -196,16 +211,18 @@ export const useStore = create<State>((set, get) => ({
   toasts: [],
   saved: true,
   saveFailed: false,
+  readOnly: false,
   focusName: 0,
   showLib: typeof innerWidth === 'undefined' || innerWidth > 1180,
   showInsp: typeof innerWidth === 'undefined' || innerWidth > 940,
   fresh: null,
   modal: null,
 
-  load: (doc) => set({ doc: withPlans(doc), past: [], future: [], selection: [], tool: 'select', placing: null, linkFrom: null, trace: null, multi: false, saved: true, saveFailed: false, lens: 'none', modal: null, panel: 'inspect' }),
+  load: (doc) => set({ doc: withPlans(doc), past: [], future: [], selection: [], tool: 'select', placing: null, linkFrom: null, trace: null, multi: false, saved: true, saveFailed: false, readOnly: false, lens: 'none', modal: null, panel: 'inspect', flow: getTraffic(doc.id) }),
 
   apply: (fn, transient) => {
-    const { doc, past } = get()
+    const { doc, past, readOnly } = get()
+    if (readOnly) { lookOnly(get().toast); return }
     const made = fn(doc)
     if (made === doc) return
     // every line the router owns has its path planned here, once, as part of the edit that called for it
@@ -214,18 +231,25 @@ export const useStore = create<State>((set, get) => ({
       ? { doc: touch(next), saved: false }
       : { doc: touch(next), past: [...past.slice(-(HISTORY - 1)), doc], future: [], saved: false })
   },
-  checkpoint: () => set((s) => ({ past: [...s.past.slice(-(HISTORY - 1)), s.doc], future: [] })),
+  checkpoint: () => set((s) => (s.readOnly ? s : { past: [...s.past.slice(-(HISTORY - 1)), s.doc], future: [] })),
   // undo and redo count as edits to be saved: the document gets a new `updatedAt` (so it is a new object, not the one in history)
   undo: () => {
-    const { past, doc, future } = get()
-    if (!past.length) return
-    const prev = past[past.length - 1]
+    const { past, doc, future, readOnly } = get()
+    if (!past.length || readOnly) return
+    const prev = sound(past[past.length - 1])
     set({ doc: touch(prev), past: past.slice(0, -1), future: [doc, ...future], selection: stillThere(prev, get().selection), saved: false })
   },
   redo: () => {
-    const { past, doc, future } = get()
-    if (!future.length) return
-    set({ doc: touch(future[0]), past: [...past.slice(-(HISTORY - 1)), doc], future: future.slice(1), selection: stillThere(future[0], get().selection), saved: false })
+    const { past, doc, future, readOnly } = get()
+    if (!future.length || readOnly) return
+    const next = sound(future[0])
+    set({ doc: touch(next), past: [...past.slice(-(HISTORY - 1)), doc], future: future.slice(1), selection: stillThere(next, get().selection), saved: false })
+  },
+  absorb: (made, rebase) => {
+    const { doc, past, future, selection } = get()
+    const next = sound(made)
+    if (next === doc) return
+    set({ doc: touch(next), past: past.map(rebase), future: future.map(rebase), selection: stillThere(next, selection), saved: false })
   },
   select: (ids, additive) =>
     set((s) => {
@@ -422,6 +446,27 @@ export const useStore = create<State>((set, get) => ({
     set({ theme })
   },
 }))
+
+/**
+ * A document fit to be the open one: every connection joins two components that are in it, and every line the router
+ * owns has a path that stands. A document that came out of `apply` already is, and is handed back as it is, so on a
+ * blueprint that is not shared this changes nothing. One from the undo history of a shared blueprint may not be: see `undo`.
+ */
+function sound(doc: Doc): Doc {
+  const ids = new Set<string>()
+  for (const n of doc.nodes) ids.add(n.id)
+  const whole = (e: EdgeT) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to
+  return withPlans(doc.edges.every(whole) ? doc : { ...doc, edges: doc.edges.filter(whole) })
+}
+
+// said once in a while, not for every key pressed against a blueprint that cannot be changed
+let lookedAt = 0
+function lookOnly(toast: (text: string, kind?: Toast['kind']) => void) {
+  const now = Date.now()
+  if (now - lookedAt < 4000) return
+  lookedAt = now
+  toast('View only: this shared blueprint is not yours to change', 'warn')
+}
 
 /** What is selected stays selected through undo and redo, as long as it still exists: stepping back mid-edit should not drop what you were editing. */
 function stillThere(doc: Doc, selection: string[]): string[] {

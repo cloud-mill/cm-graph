@@ -10,6 +10,9 @@ import { docOf, edge, node, resetStore } from '../test/helpers'
 import { COARSE, PHONE, stubMedia } from '../test/media'
 import { BREATH_MS, Canvas, HOLD_MS, REST_MS, heat, settleView } from './Canvas'
 import { cam, flushFrame, hud, projNow } from './camera'
+import { dropAll, isCarrying, onSetDown } from '../core/carry'
+import { useLive, watchPointer } from '../collab/live'
+import type { Peer } from '../collab/presence'
 
 // these render whole screens; leave headroom for a busy machine
 vi.setConfig({ testTimeout: 20_000 })
@@ -2913,5 +2916,117 @@ describe('traffic', () => {
       act(() => { vi.advanceTimersByTime(121_000) })
       expect(wrap().hasAttribute('data-asleep')).toBe(true)
     } finally { vi.useRealTimers() }
+  })
+
+  it('holds still while the window is not the one in use, and runs again when it is', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    mount(docOf([node('a'), node('b', 'rds', 8, 0)], [edge('e', 'a', 'b')]), { flow: true })
+    expect(wrap().hasAttribute('data-away')).toBe(false)
+    fireEvent.blur(window)
+    expect(wrap().hasAttribute('data-away')).toBe(true)
+    fireEvent.focus(window)
+    expect(wrap().hasAttribute('data-away')).toBe(false)
+  })
+
+  it('starts out still in a window opened behind another', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    mount(docOf([node('a'), node('b', 'rds', 8, 0)], [edge('e', 'a', 'b')]), { flow: true })
+    expect(wrap().hasAttribute('data-away')).toBe(true)
+    fireEvent.focus(window)
+    expect(wrap().hasAttribute('data-away')).toBe(false)
+  })
+})
+
+describe('on a shared blueprint', () => {
+  const peer = (more: Partial<Peer> = {}): Peer => ({ id: 'p1', role: 'edit', name: 'Bob', color: '#3DB87F', cursor: null, selection: [], ...more })
+  const tick = () => new Promise<void>((done) => queueMicrotask(done))
+  beforeEach(() => { useLive.setState({ live: null, peers: [] }); watchPointer(null) })
+  afterEach(() => { watchPointer(null); dropAll(); useLive.setState({ peers: [] }) })
+
+  it('says where the pointer is on the ground, to a hundredth of a cell, and when it has left', () => {
+    mount()
+    const seen: ([number, number] | null)[] = []
+    // nobody is asking: nothing is worked out
+    move(3, 4)
+    watchPointer((c) => seen.push(c))
+    move(3.004, 4.127)
+    expect(seen).toEqual([[3, 4.13]])
+    fireEvent.pointerLeave(svg())
+    expect(seen[seen.length - 1]).toBeNull()
+  })
+
+  it('does not report a finger as a pointer', () => {
+    mount()
+    const seen: unknown[] = []
+    watchPointer((c) => seen.push(c))
+    move(3, 4, { pointerType: 'touch' })
+    expect(seen).toEqual([])
+  })
+
+  it('draws the others over everything, in the element that carries the zoom', () => {
+    mount()
+    expect(document.querySelector('.canvas-layer.peers')).toBeNull()
+    act(() => useLive.setState({ peers: [peer({ cursor: [2, 2], selection: ['a'] })] }))
+    const layer = document.querySelector('.canvas-zoom > .canvas-layer.peers') as SVGElement
+    expect(layer).not.toBeNull()
+    expect(layer.parentElement!.lastElementChild).toBe(layer)
+    expect(layer.querySelector('.peer-cursor text')).toHaveTextContent('Bob')
+    expect(layer.querySelectorAll('.peer-sel').length).toBe(1)
+    // sized by the zoom at rest, as the handles are
+    expect(layer.style.getPropertyValue('--k')).toBe('1')
+    act(() => { useStore.setState({ view: { x: 600, y: 300, k: 2 } }); settleView() })
+    expect(layer.style.getPropertyValue('--k')).toBe('2')
+  })
+
+  it('outlines what somebody else has selected where it is drawn, while this user carries it', () => {
+    mount()
+    act(() => useLive.setState({ peers: [peer({ selection: ['a'] })] }))
+    const before = document.querySelector('.peer-sel')!.getAttribute('points')
+    down(hit('node', 'a'), 1, 1)
+    move(5, 1)
+    expect(document.querySelector('.peer-sel')!.getAttribute('points')).not.toBe(before)
+    up(5, 1)
+  })
+
+  it('holds what the others do from the press to the release, and says so once the release is written', async () => {
+    mount()
+    let told = 0
+    const stop = onSetDown(() => { told++ })
+    expect(isCarrying()).toBe(false)
+    down(hit('node', 'a'), 1, 1)
+    // from the press, before anything has moved: a release commits the blueprint as it was picked up
+    expect(isCarrying()).toBe(true)
+    move(5, 1)
+    expect(isCarrying()).toBe(true)
+    const before = S().doc
+    up(5, 1)
+    expect(S().doc).not.toBe(before)
+    expect(isCarrying()).toBe(false)
+    expect(told).toBe(0)
+    await tick()
+    expect(told).toBe(1)
+    stop()
+  })
+
+  it('holds for a press that moves nothing, and for one that is cancelled', async () => {
+    mount()
+    down(svg(), 20, 20)
+    expect(isCarrying()).toBe(true)
+    up(20, 20)
+    expect(isCarrying()).toBe(false)
+    down(hit('node', 'a'), 1, 1)
+    move(5, 1)
+    fireEvent.pointerCancel(svg(), { pointerId: 1 })
+    await tick()
+    expect(isCarrying()).toBe(false)
+  })
+
+  it('lets go of everything when the canvas goes away with something in the hand', () => {
+    const { unmount } = mount()
+    down(hit('node', 'a'), 1, 1)
+    move(5, 1)
+    expect(isCarrying()).toBe(true)
+    unmount()
+    expect(isCarrying()).toBe(false)
   })
 })

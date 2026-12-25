@@ -295,6 +295,18 @@ select.input {
 .save-state.busy { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .save-state.busy i { animation: breathe 0.9s infinite; }
 .save-state.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+/* a shared blueprint: how the sync is going, then a face for each of the others (collab/LiveBar.tsx) */
+.live-state { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 7px 0 6px; margin: 0 4px 0 0; border-radius: var(--r-xs); font-size: 11.5px; font-weight: 500; white-space: nowrap; color: var(--pos); background: var(--pos-soft); transition: color 0.2s, background 0.2s; }
+.live-state i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.live-state.busy { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.live-state.busy i { animation: breathe 0.9s infinite; }
+.live-state.warn { color: var(--dim); background: var(--raised); }
+.live-state.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.live-peers { display: inline-flex; align-items: center; flex: none; margin: 0 4px 0 2px; }
+/* the ring is the bar's own colour, so each face is cut out of the one before it: by no more than the ring and a pixel, or it would take the end of the initials with it */
+.live-peer { flex: none; width: 22px; height: 22px; margin-left: -1px; border-radius: 50%; display: grid; place-items: center; font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; box-shadow: 0 0 0 2px var(--bg); cursor: default; }
+.live-peer:first-child { margin-left: 0; }
+.live-peer.more { background: var(--solid); color: var(--dim); box-shadow: 0 0 0 2px var(--bg), inset 0 0 0 1px var(--line-strong); }
 .cmdk-trigger { gap: 9px; width: 320px; height: 30px; padding: 0 6px 0 10px; border-radius: var(--r-sm); background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); color: var(--faint); font-size: 13px; cursor: pointer; transition: color 0.14s, box-shadow 0.14s, background 0.14s; }
 .cmdk-trigger:hover { color: var(--dim); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--hover); }
 .cmdk-trigger span { flex: 1; text-align: left; }
@@ -325,7 +337,14 @@ select.input {
 .canvas-layer { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; display: block; }
 /* The layers share the one surface of the panning layer on purpose. A second surface anywhere among them (for the traffic,
    say) makes the browser work out, for every shape drawn after it, which surface that shape belongs on, each time anything moves */
-.canvas-layer.flow, .canvas-fine { pointer-events: none; }
+.canvas-layer.flow, .canvas-fine, .canvas-layer.peers { pointer-events: none; }
+/* The others on a shared blueprint (collab/Peers.tsx). A pointer keeps its size on screen: it is scaled back by the zoom at
+   rest, as the handles are. It glides between the places it is reported at, which is several times a second and not every frame */
+.peer-sel { stroke-width: calc(1.5px / var(--k, 1)); stroke-linejoin: round; stroke-dasharray: calc(5px / var(--k, 1)) calc(4px / var(--k, 1)); }
+.peer-cursor { transform: translate(var(--x), var(--y)) scale(calc(1 / var(--k, 1))); transition: transform 0.1s linear; }
+.peer-cursor path { stroke: var(--canvas); stroke-width: 1px; stroke-linejoin: round; paint-order: stroke; }
+.peer-cursor text { font: 600 11px/1 var(--sans); }
+@media (prefers-reduced-motion: reduce) { .peer-cursor { transition: none; } }
 /* What the fine dots of the grid are faded by: see where it is drawn, in Canvas.tsx. It is a group of its own to the
    browser whatever its opacity (`isolation`). Without that it becomes one each time the opacity drops below 1 and stops
    being one at 1, and Chrome lays the element out again for either change: one layout pass in the middle of a zoom,
@@ -400,12 +419,13 @@ select.input {
    pixel for pixel, the scene drawn on one, and a zoom has to be drawn on one */
 .flow-20 .edge-flow { animation-timing-function: steps(42); }
 .flow-12 .edge-flow { animation-timing-function: steps(25); }
-/* Traffic holds still while the view or a component is being moved, so every frame goes to the move, and once nothing
-   has been touched for a while. Drawn the steady way it keeps running through a pan and a drag (every frame is drawn
+/* Traffic holds still while the view or a component is being moved, so every frame goes to the move, once nothing
+   has been touched for a while (`data-asleep`), and in a window that is not the one in use (`data-away`): several
+   windows side by side would each be drawing it at every frame. Drawn the steady way it keeps running through a pan and a drag (every frame is drawn
    whole in any case), and holds still only while every frame is a new scene (a zoom, or the camera turning) and for
    a breath as the hand lets go (`data-breath`: see BREATH_MS in Canvas.tsx) */
-.canvas-wrap.busy .edge-flow, .canvas-wrap.turning .edge-flow, .canvas-wrap[data-viewing] .edge-flow, .canvas-wrap[data-asleep] .edge-flow, .canvas-wrap[data-breath] .edge-flow { animation-play-state: paused; }
-.canvas-wrap.steady:not([data-zooming]):not(.turning):not([data-asleep]):not([data-breath]) .edge-flow { animation-play-state: running; }
+.canvas-wrap.busy .edge-flow, .canvas-wrap.turning .edge-flow, .canvas-wrap[data-viewing] .edge-flow, .canvas-wrap[data-asleep] .edge-flow, .canvas-wrap[data-away] .edge-flow, .canvas-wrap[data-breath] .edge-flow { animation-play-state: paused; }
+.canvas-wrap.steady:not([data-zooming]):not(.turning):not([data-asleep]):not([data-away]):not([data-breath]) .edge-flow { animation-play-state: running; }
 @keyframes flow { to { stroke-dashoffset: -47.5; } }
 .wire:not(.caught) path { animation: wire 0.5s linear infinite; }
 /* in the hand. It is drawn exactly where it is and where it will stay: not lifted, and not eased anywhere when it is let go */
@@ -776,6 +796,19 @@ select.input {
 .import-stats span { background: var(--glass-pop); backdrop-filter: var(--blur); box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: 6px; padding: 3px 8px; font-family: var(--mono); font-size: 10px; color: var(--dim); }
 .import-stats b { color: var(--text); font-weight: 600; }
 .share-box { display: flex; gap: 8px; }
+/* the live half of the share dialog (collab/LiveShare.tsx) */
+.live-share { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; padding-top: 16px; box-shadow: inset 0 1px 0 var(--line); }
+.live-share h3 { display: flex; align-items: center; gap: 7px; font-size: 13px; letter-spacing: -0.01em; }
+.live-share h3 svg { color: var(--dim); }
+.live-share .fine.left { padding: 0; }
+.live-share > .btn { align-self: flex-start; }
+.live-link { display: flex; flex-direction: column; gap: 6px; }
+.live-link-head { display: flex; align-items: baseline; gap: 8px; font-size: 11.5px; }
+.live-link-head b { font-weight: 600; }
+.live-link-head span { color: var(--faint); }
+.live-me { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--dim); }
+.live-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.live-problem { color: var(--danger); }
 .snap-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .snap { display: flex; align-items: center; justify-content: space-between; padding: 9px 6px 9px 12px; border-radius: 9px; cursor: pointer; transition: background 0.12s, box-shadow 0.12s; }
 .snap span { display: flex; flex-direction: column; min-width: 0; }
@@ -942,6 +975,8 @@ button[aria-busy='true'] { cursor: progress; }
 .card-meta span { flex: none; }
 .card-meta span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card-meta span + span::before { content: '·'; margin: 0 7px; color: var(--ghost); }
+/* a blueprint that is shared with others (collab/links) */
+.card-meta .card-live { color: var(--pos); }
 .card-meta span:nth-child(2) { color: var(--dim); font-family: var(--mono); font-size: 11.5px; }
 .card.doc .card-meta { margin-top: 10px; padding-top: 0; box-shadow: none; }
 .card-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; opacity: 0; transform: translateY(-3px); transition: opacity 0.16s, transform 0.2s var(--ease); background: var(--solid); box-shadow: var(--pop-shadow); border-radius: var(--r-md); padding: 2px; }
@@ -958,6 +993,8 @@ button[aria-busy='true'] { cursor: progress; }
 @media (max-width: 1500px) { .hud-cell:not(.cost):not(.wide) { display: none; } }
 @media (max-width: 1340px) { .hud-cell.wide { display: none; } .cmdk-trigger { width: 220px; } }
 @media (max-width: 1120px) { .cmdk-trigger { width: 42px; padding: 0; justify-content: center; } .cmdk-trigger span, .cmdk-trigger kbd, .save-state, .hud-cell.wide { display: none; } }
+/* with less room the sync keeps its colour and gives up its words */
+@media (max-width: 1120px) { .live-state { font-size: 0; gap: 0; padding: 0 7px; } }
 @media (max-width: 980px) {
   .hero { grid-template-columns: 1fr; padding-top: 52px; padding-bottom: 40px; } .hero-stage { height: 340px; }
   .sect-head { grid-template-columns: 1fr; } .statement { padding-top: 80px; } .dash-sect { padding-top: 80px; margin-top: 80px; } .dash-nav { display: none; }
@@ -1055,6 +1092,10 @@ button, a, [role='button'] { touch-action: manipulation; }
 .editor.phone .doc-name { flex: 1; width: 0; min-width: 0; max-width: none; height: 38px; padding: 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
 .save-dot { flex: none; width: 7px; height: 7px; margin: 0 8px 0 4px; border-radius: 50%; background: var(--pos); transition: background 0.2s; }
 .save-dot.busy { background: var(--warn); animation: breathe 0.9s infinite; } .save-dot.failed { background: var(--danger); }
+/* the sync of a shared blueprint, as a ring beside the dot that says it is saved here */
+.live-dot { flex: none; width: 9px; height: 9px; margin: 0 8px 0 -2px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--pos); transition: box-shadow 0.2s; }
+.live-dot.busy { box-shadow: inset 0 0 0 2px var(--warn); animation: breathe 0.9s infinite; } .live-dot.warn { box-shadow: inset 0 0 0 2px var(--faint); } .live-dot.failed { box-shadow: inset 0 0 0 2px var(--danger); }
+.editor.phone .live-peers { margin: 0 6px 0 0; } .editor.phone .live-peer:nth-child(n + 3) { display: none; }
 .editor.phone .topbar .icon-btn { width: 42px; height: 42px; }
 .editor.phone .topbar .btn.primary { width: 42px; height: 34px; min-height: 34px; padding: 0; margin-left: 4px; justify-content: center; border-radius: 10px; }
 
@@ -1174,6 +1215,7 @@ button, a, [role='button'] { touch-action: manipulation; }
 [data-phone] .export-opts .row-ctl { justify-content: flex-end; } [data-phone] .export-opts .seg { max-width: 100%; } [data-phone] .export-preview, [data-phone] .code-input { height: 230px; }
 [data-phone] .import-bar { flex-wrap: wrap; } [data-phone] .import-bar .grow { display: none; } [data-phone] .import-bar .seg { width: 100%; } [data-phone] .import-bar .seg button { flex: 1; }
 [data-phone] .share-box { flex-direction: column; } [data-phone] .share-box .btn { height: 46px; }
+[data-phone] .live-share > .btn, [data-phone] .live-foot .btn { height: 46px; } [data-phone] .live-foot { flex-direction: column; align-items: stretch; }
 [data-phone] .select-list { border-radius: 14px; padding: 6px; }
 
 /* ---- phone: the dashboard ----------------------------------------------- */

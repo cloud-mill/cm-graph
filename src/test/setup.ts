@@ -2,7 +2,7 @@
  * Runs before every unit and component test file (`setupFiles` in vitest.config.ts), in plain Node and in jsdom
  * alike. Everything that needs a DOM is inside the check for one further down.
  */
-import { afterEach, beforeEach } from 'vitest'
+import { afterAll, afterEach, beforeEach } from 'vitest'
 
 /** In-memory Web Storage, for the Node environment and for a clean slate between tests. */
 class MemoryStorage implements Storage {
@@ -43,8 +43,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   ;(document as any).execCommand ??= () => false
   // jsdom stamps animation frames on its own clock, which starts later than Node's performance.now();
   // browsers use one clock for both, so give the tests one too
-  g.requestAnimationFrame = (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 16) as unknown as number
-  g.cancelAnimationFrame = (id: number) => clearTimeout(id)
+  const owed = new Set<unknown>()
+  g.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    const id = setTimeout(() => { owed.delete(id); cb(performance.now()) }, 16)
+    owed.add(id)
+    return id as unknown as number
+  }
+  g.cancelAnimationFrame = (id: number) => { owed.delete(id); clearTimeout(id) }
+  // A frame still owed when a file's tests are over is dropped with them. An animation left running (a view on its way
+  // somewhere) would otherwise have its next frame arrive after jsdom has been taken down, and ask for another from a
+  // world that no longer has any: an error that belongs to no test, and fails the run now and then
+  afterAll(() => { for (const id of owed) clearTimeout(id as number); owed.clear() })
   window.requestAnimationFrame = g.requestAnimationFrame
   window.cancelAnimationFrame = g.cancelAnimationFrame
   // jsdom's Blob has no stream(); share links compress through one

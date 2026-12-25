@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPref, loadDoc } from './storage'
+import { getPref, loadDoc, setTraffic } from './storage'
 import { coalesce, enableAutosave, flushSave, kindOf, moveItems, useStore } from './store'
 import type { AreaT, LabelT } from './types'
 import { docOf, edge, node, resetStore } from '../test/helpers'
@@ -758,6 +758,13 @@ describe('paths are planned as part of the edit that calls for them', () => {
     expect(S().doc.edges[0].plan).toMatchObject({ fromSide: 'e', toSide: 'w', pts: [[2, 1], [8, 1]] })
     expect(S()).toMatchObject({ saved: true, past: [] })
   })
+  it('opening a blueprint shows its traffic the way it was left on that blueprint', () => {
+    setTraffic('quiet', false)
+    S().load(docOf([node('a')], [], { id: 'quiet' }))
+    expect(S().flow).toBe(false)
+    S().load(docOf([node('a')], [], { id: 'busy' }))
+    expect(S().flow).toBe(true)
+  })
   it('handing a line back to the router plans it now, and keeps nothing of what it carried', () => {
     resetStore({ doc: docOf([node('a'), node('b', 'ec2', 8, 4)], [edge('e', 'a', 'b')]) })
     S().load(S().doc)
@@ -793,5 +800,127 @@ describe('review regressions', () => {
     expect(S().doc.nodes[0]).toMatchObject({ x: 0.15, y: 0.15 })
     expect(S().doc.areas[0]).toMatchObject({ x: 0.25, y: 0.25 })
     expect(S().doc.labels[0]).toMatchObject({ x: 0.25, y: 0.25 })
+  })
+})
+
+describe('a blueprint that may only be looked at', () => {
+  it('takes no edit, makes no undo step, and says why now and then', () => {
+    S().load(docOf([node('a')]))
+    S().apply((d) => ({ ...d, name: 'Mine' }))
+    useStore.setState({ readOnly: true })
+    const before = S().doc, past = S().past
+    S().apply((d) => ({ ...d, name: 'Changed' }))
+    S().addNode('ec2', 4, 4)
+    S().remove(['a'])
+    S().checkpoint()
+    coalesce('docname', (d) => ({ ...d, name: 'Typed' }))
+    expect(S().doc).toBe(before)
+    expect(S().past).toBe(past)
+    // once for the burst, not once for each of them
+    expect(S().toasts.map((t) => t.text)).toEqual(['View only: this shared blueprint is not yours to change'])
+    vi.advanceTimersByTime(5000)
+    S().apply((d) => ({ ...d, name: 'Again' }))
+    expect(S().toasts.filter((t) => t.text.startsWith('View only')).length).toBeLessThanOrEqual(1)
+    expect(S().doc).toBe(before)
+  })
+
+  it('cannot be undone or redone either', () => {
+    S().load(docOf([node('a')]))
+    S().apply((d) => ({ ...d, name: 'One' }))
+    S().apply((d) => ({ ...d, name: 'Two' }))
+    S().undo()
+    useStore.setState({ readOnly: true })
+    S().undo()
+    S().redo()
+    expect(S().doc.name).toBe('One')
+    expect([S().past.length, S().future.length]).toEqual([1, 1])
+  })
+
+  it('can be edited again by the next blueprint that is opened', () => {
+    useStore.setState({ readOnly: true })
+    S().load(docOf([node('a')]))
+    expect(S().readOnly).toBe(false)
+  })
+})
+
+describe('taking in a change made somewhere else', () => {
+  const renamed = (d: ReturnType<typeof docOf>, name: string) => ({ ...d, nodes: d.nodes.map((n) => (n.id === 'a' ? { ...n, name } : n)) })
+
+  it('puts the changed blueprint in place without making an undo step of it', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0)], [edge('ab', 'a', 'b')]))
+    S().apply((d) => ({ ...d, name: 'Mine' }))
+    useStore.setState({ saved: true })
+    const past = S().past.length
+    S().absorb(renamed(S().doc, 'theirs'), (d) => renamed(d, 'theirs'))
+    expect(S().doc.nodes[0].name).toBe('theirs')
+    expect(S().doc.name).toBe('Mine')
+    expect(S().past.length).toBe(past)
+    // it is a change to the blueprint in this browser all the same, and is saved like one
+    expect(S().saved).toBe(false)
+  })
+
+  it('makes the same change to every undo and redo step, so undoing leaves it alone', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0)]))
+    S().apply((d) => ({ ...d, name: 'One' }))
+    S().apply((d) => ({ ...d, name: 'Two' }))
+    S().undo()
+    S().absorb(renamed(S().doc, 'theirs'), (d) => renamed(d, 'theirs'))
+    S().undo()
+    expect(S().doc).toMatchObject({ name: 'Test blueprint' })
+    expect(S().doc.nodes[0].name).toBe('theirs')
+    S().redo(); S().redo()
+    expect(S().doc.name).toBe('Two')
+    expect(S().doc.nodes[0].name).toBe('theirs')
+  })
+
+  it('works on a blueprint that may only be looked at, which is how a viewer sees anything', () => {
+    S().load(docOf([node('a')]))
+    useStore.setState({ readOnly: true })
+    S().absorb(renamed(S().doc, 'theirs'), (d) => d)
+    expect(S().doc.nodes[0].name).toBe('theirs')
+  })
+
+  it('does nothing when the blueprint it is given is the one already there', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0)], [edge('ab', 'a', 'b')]))
+    const before = S().doc
+    const rebase = vi.fn<(d: typeof before) => typeof before>((d) => d)
+    S().absorb(before, rebase)
+    expect(S().doc).toBe(before)
+    expect(rebase).not.toHaveBeenCalled()
+    expect(S().saved).toBe(true)
+  })
+
+  it('leaves out a line that has lost an end, and plans the ones whose ends moved', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0), node('c', 's3', 0, 8)], [edge('ab', 'a', 'b'), edge('ac', 'a', 'c')]))
+    const doc = S().doc
+    const made = { ...doc, nodes: doc.nodes.filter((n) => n.id !== 'c').map((n) => (n.id === 'b' ? { ...n, x: 16 } : n)) }
+    S().absorb(made, (d) => d)
+    expect(S().doc.edges.map((e) => e.id)).toEqual(['ab'])
+    expect(S().doc.edges[0].plan!.key).toContain('b,16,0')
+  })
+
+  it('drops from the selection what is no longer there', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0)], [edge('ab', 'a', 'b')]))
+    S().select(['a', 'b', 'ab'])
+    const doc = S().doc
+    S().absorb({ ...doc, nodes: doc.nodes.filter((n) => n.id !== 'b') }, (d) => d)
+    expect(S().selection).toEqual(['a'])
+  })
+
+  it('puts an undo step back whole when somebody has since taken a component out from under one of its lines', () => {
+    S().load(docOf([node('a'), node('b', 'rds', 8, 0), node('c', 's3', 0, 8)], [edge('ab', 'a', 'b'), edge('ac', 'a', 'c')]))
+    S().apply((d) => ({ ...d, name: 'Mine' }))
+    // somebody deletes `c` and moves `b`: the undo step keeps its line to `c`, with nowhere for it to go
+    const without = (d: ReturnType<typeof docOf>) => ({ ...d, nodes: d.nodes.filter((n) => n.id !== 'c').map((n) => (n.id === 'b' ? { ...n, x: 16 } : n)), edges: d.edges })
+    S().absorb({ ...without(S().doc), edges: S().doc.edges.filter((e) => e.id !== 'ac') }, without)
+    expect(S().past[0].edges.map((e) => e.id)).toEqual(['ab', 'ac'])
+    S().undo()
+    expect(S().doc.name).toBe('Test blueprint')
+    expect(S().doc.edges.map((e) => e.id)).toEqual(['ab'])
+    expect(S().doc.edges[0].plan!.key).toContain('b,16,0')
+    // and so does redo
+    S().redo()
+    expect(S().doc.name).toBe('Mine')
+    expect(S().doc.edges.map((e) => e.id)).toEqual(['ab'])
   })
 })

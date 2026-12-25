@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, configure, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import App from './App'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import App, { screenFor } from './App'
 import { encodeShare, listDocs, loadDoc, saveDoc } from './core/storage'
 import { useStore } from './core/store'
 import { docOf, node, resetStore } from './test/helpers'
@@ -138,5 +138,93 @@ describe('App', () => {
       act(() => { vi.advanceTimersByTime(3300) })
       expect(document.querySelectorAll('.toast')).toHaveLength(0)
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('a live link', () => {
+  const ROOM = 'ab'.repeat(16)
+  const EDIT = `${ROOM}.e${'cd'.repeat(24)}`
+  /** The sync server, as far as opening a link goes. */
+  const server = (status: number, body?: unknown) => {
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(body === undefined ? null : JSON.stringify(body), { status }))
+    vi.stubGlobal('fetch', fetch)
+    return fetch
+  }
+  beforeEach(async () => {
+    vi.stubEnv('VITE_SYNC_URL', 'https://sync.test')
+    const { useLinks } = await import('./collab/links')
+    useLinks.setState({ links: {} })
+  })
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); location.hash = '' })
+
+  it('needs the editor, as a blueprint does', () => {
+    expect(screenFor('#/c/' + EDIT)).toBe('Editor')
+    expect(screenFor('#/d/doc1')).toBe('Editor')
+    expect(screenFor('#/')).toBe('Dashboard')
+  })
+
+  it('joins the room and opens the blueprint, leaving no token in the address', async () => {
+    const fetch = server(200, { room: ROOM, role: 'edit' })
+    location.hash = '#/c/' + EDIT
+    render(<App />)
+    expect(document.querySelector('.boot')).not.toBeNull()
+    await waitFor(() => expect(location.hash).toMatch(/^#\/d\//))
+    expect(fetch).toHaveBeenCalledWith('https://sync.test/v1/room', expect.objectContaining({ headers: { Authorization: `Bearer ${EDIT}` } }))
+    const id = location.hash.slice(4)
+    expect(loadDoc(id)).toMatchObject({ name: 'Shared blueprint', nodes: [] })
+    const { useLinks } = await import('./collab/links')
+    expect(useLinks.getState().links[id]).toEqual({ room: ROOM, token: EDIT, role: 'edit', seeded: true })
+    expect(location.href).not.toContain(EDIT)
+  })
+
+  it('says why not when the link opens nothing, and returns to the list', async () => {
+    server(401)
+    location.hash = '#/c/' + EDIT
+    render(<App />)
+    await waitFor(() => expect(S().toasts).toHaveLength(1))
+    expect(S().toasts[0]).toMatchObject({ text: 'That link does not open a shared blueprint. It may have been cut short.', kind: 'warn' })
+    expect(location.hash).toBe('#/')
+    expect(listDocs()).toHaveLength(0)
+  })
+
+  it('says so in a build that has no sync server', async () => {
+    vi.stubEnv('VITE_SYNC_URL', '')
+    location.hash = '#/c/' + EDIT
+    render(<App />)
+    await waitFor(() => expect(S().toasts).toHaveLength(1))
+    expect(S().toasts[0].text).toMatch(/no sync server/)
+    expect(location.hash).toBe('#/')
+  })
+
+  it('says something plain when it fails for a reason that has no words of its own', async () => {
+    server(200, { room: ROOM, role: 'edit' })
+    const { useLinks } = await import('./collab/links')
+    vi.spyOn(useLinks.getState(), 'setLink').mockImplementation(() => { throw new Error('odd') })
+    location.hash = '#/c/' + EDIT
+    render(<App />)
+    await waitFor(() => expect(S().toasts).toHaveLength(1))
+    expect(S().toasts[0]).toMatchObject({ text: 'That live link could not be opened', kind: 'warn' })
+    expect(location.hash).toBe('#/')
+  })
+
+  it('ignores a link that is answered after the page has moved on', async () => {
+    let answer!: (r: Response) => void
+    vi.stubGlobal('fetch', vi.fn<() => Promise<Response>>(() => new Promise((done) => { answer = done })))
+    location.hash = '#/c/' + EDIT
+    const first = render(<App />)
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    first.unmount()
+    answer(new Response(null, { status: 401 }))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(S().toasts).toHaveLength(0)
+    expect(location.hash).toBe('#/c/' + EDIT)
+    // and one that then succeeds does not move a page that has gone elsewhere
+    vi.stubGlobal('fetch', vi.fn<() => Promise<Response>>(() => new Promise((done) => { answer = done })))
+    const second = render(<App />)
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    second.unmount()
+    answer(new Response(JSON.stringify({ room: ROOM, role: 'edit' }), { status: 200 }))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(location.hash).toBe('#/c/' + EDIT)
   })
 })

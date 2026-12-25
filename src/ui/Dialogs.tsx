@@ -12,6 +12,7 @@ import { SAMPLE_TF, exportTerraform, importTerraform } from '../core/terraform'
 import type { Doc } from '../core/types'
 import { Modal, Segmented, Toggle, keys } from './atoms'
 import { shareUrl } from './actions'
+import { LiveShare } from '../collab/LiveShare'
 
 /*
  * The editor's dialogs. Which one is open is the store's `modal`; each is mounted only while open, so
@@ -211,6 +212,7 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
         The entire diagram is compressed into the link itself ({url ? (url.length / 1024).toFixed(1) : '…'} KB). Nothing is uploaded: no account,
         no server, and the link keeps working offline.
       </p>
+      <LiveShare docId={doc.id} />
     </Modal>
   )
 }

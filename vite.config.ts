@@ -42,7 +42,7 @@ function firstScreen(): Plugin {
           // the theme is known before the stylesheet is: no flash of the wrong one, and no white page while it loads
           `<style>html{background:#0a0a0a}html[data-theme=light]{background:#fafafa}</style>`,
           `<script>(function(){var d=document,t='dark';try{t=JSON.parse(localStorage.getItem('stratum:pref:theme'))||t}catch(e){}d.documentElement.dataset.theme=t;` +
-            `var s=${JSON.stringify(need)},e=/^#\\/[ds]\\//.test(location.hash),a=e?s.editor:s.list;` +
+            `var s=${JSON.stringify(need)},e=/^#\\/[dsc]\\//.test(location.hash),a=e?s.editor:s.list;` +
             `function p(h,f){var l=d.createElement('link');l.href=h;if(f){l.rel='preload';l.as='font';l.type='font/woff2';l.crossOrigin=''}else l.rel='modulepreload';d.head.appendChild(l)}` +
             `for(var i=0;i<a.length;i++)p(a[i]);if(!e&&s.font)p(s.font,1)})()</script>`,
         ]

@@ -4,12 +4,25 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beginOrbit, cam } from '../canvas/camera'
 import { docCost, money } from '../core/catalog'
-import { listSnapshots, loadDoc, saveDoc } from '../core/storage'
+import { getTraffic, listSnapshots, loadDoc, saveDoc } from '../core/storage'
 import { useStore } from '../core/store'
 import { docOf, edge, node, resetStore } from '../test/helpers'
 import { PHONE, stubMedia } from '../test/media'
 import { Editor } from './Editor'
 import { Logo } from './atoms'
+import { type Link, useLinks } from '../collab/links'
+import { type LiveState, settled, useLive } from '../collab/live'
+
+// The session of a shared blueprint is stood in for: what the editor is checked for is when it opens one and closes it
+const sessions = vi.hoisted(() => ({ log: [] as string[], opened: [] as unknown[][] }))
+vi.mock('../collab/session', () => ({
+  openSession: async (...args: unknown[]) => {
+    sessions.opened.push(args)
+    sessions.log.push('open ' + args[0])
+    return { close: async () => { sessions.log.push('close ' + args[0]) } }
+  },
+  forget: async () => {},
+}))
 
 const S = () => useStore.getState()
 vi.setConfig({ testTimeout: 20_000 })
@@ -215,6 +228,8 @@ describe('canvas chrome', () => {
     open()
     click(btn('Traffic animation'))
     expect(S().flow).toBe(false)
+    // the choice is kept with this blueprint, for the next time it is opened
+    expect(getTraffic(S().doc.id)).toBe(false)
     expect(document.querySelector('.edge-flow')).toBeNull()
     click(btn('Grid'))
     expect(S().showGrid).toBe(false)
@@ -732,3 +747,79 @@ describe('phone layout', () => {
   })
 })
 
+
+describe('a shared blueprint', () => {
+  const ROOM = 'ab'.repeat(16)
+  const LINK: Link = { room: ROOM, token: `${ROOM}.e${'cd'.repeat(24)}`, role: 'edit', seeded: false }
+  const state = (more: Partial<LiveState> = {}): LiveState => ({ docId: 'doc1', room: ROOM, role: 'edit', phase: 'synced', ready: true, pending: 0, kept: true, crowded: false, ...more })
+  beforeEach(() => {
+    vi.stubEnv('VITE_SYNC_URL', 'https://sync.test')
+    useLinks.setState({ links: {} })
+    useLive.setState({ live: null, peers: [] })
+    sessions.log = []
+  })
+  afterEach(async () => { cleanup(); await settled(); vi.unstubAllEnvs(); vi.unstubAllGlobals() })
+
+  it('syncs for as long as it is open', async () => {
+    useLinks.setState({ links: { doc1: LINK } })
+    const { unmount } = open()
+    await waitFor(() => expect(sessions.log).toEqual(['open doc1']))
+    // for this blueprint, on this link, and with the means to bring it into view when it arrives
+    expect(sessions.opened[sessions.opened.length - 1]).toEqual(['doc1', LINK, useStore, expect.any(Function)])
+    unmount()
+    await waitFor(() => expect(sessions.log).toEqual(['open doc1', 'close doc1']))
+  })
+
+  it('does not sync a blueprint that is not shared, nor any in a build with no sync server', async () => {
+    open()
+    await settled()
+    expect(sessions.log).toEqual([])
+    cleanup()
+    vi.stubEnv('VITE_SYNC_URL', '')
+    useLinks.setState({ links: { doc1: LINK } })
+    open()
+    await settled()
+    expect(sessions.log).toEqual([])
+  })
+
+  it('starts when sharing starts and stops when it stops, without the blueprint being reopened', async () => {
+    open()
+    await settled()
+    act(() => useLinks.getState().setLink('doc1', LINK))
+    await waitFor(() => expect(sessions.log).toEqual(['open doc1']))
+    // the link is rewritten once the room has its first copy: that is no reason to start over
+    act(() => useLinks.getState().setLink('doc1', { ...LINK, seeded: true }))
+    await settled()
+    expect(sessions.log).toEqual(['open doc1'])
+    act(() => useLinks.getState().setLink('doc1', null))
+    await waitFor(() => expect(sessions.log).toEqual(['open doc1', 'close doc1']))
+  })
+
+  it('says how the sync is going and who else is here, beside the word on saving', () => {
+    open()
+    expect(document.querySelector('.live-state')).toBeNull()
+    act(() => useLive.setState({ live: state({ phase: 'offline', pending: 2 }), peers: [{ id: 'p1', role: 'edit', name: 'Bob Stone', color: '#3DB87F', cursor: null, selection: [] }] }))
+    const bar = document.querySelector('.topbar')!
+    expect(within(bar as HTMLElement).getByText('Offline, 2 to send')).toHaveClass('live-state', 'warn')
+    expect(within(bar as HTMLElement).getByTitle('Bob Stone')).toHaveTextContent('BS')
+    expect(within(bar as HTMLElement).getByText('Saved')).toBeInTheDocument()
+  })
+
+  it('says it on a phone too, as a mark', () => {
+    stubMedia(PHONE)
+    ;(window as any).innerWidth = 390
+    open({ showLib: false, showInsp: false })
+    act(() => useLive.setState({ live: state() }))
+    const mark = document.querySelector('.topbar .live-dot')!
+    expect(mark).toHaveAccessibleName('Live')
+    expect(mark).toHaveClass('ok')
+  })
+
+  it('offers to work on it together from the share dialog', async () => {
+    open({ modal: 'share' })
+    const dialog = screen.getByRole('dialog', { name: 'Share blueprint' })
+    expect(within(dialog).getByRole('button', { name: 'Start a live session' })).toBeInTheDocument()
+    // and the link that carries a copy is still what the dialog opens with
+    expect(within(dialog).getByLabelText('Share link')).toBeInTheDocument()
+  })
+})
